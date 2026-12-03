@@ -208,8 +208,8 @@ class OpenVoiceTTSWorker {
       form.append("speed", String(speed));
 
       const headers = {};
-      if (ENV.OPENVOICE.API_KEY) {
-        headers.Authorization = `Bearer ${ENV.OPENVOICE.API_KEY}`;
+      if (ENV.OPENVOICE.AUTH_HEADER) {
+        headers.Authorization = ENV.OPENVOICE.AUTH_HEADER;
       }
 
       const response = await fetch(this.cloneUrl, {

@@ -210,11 +210,11 @@ npm start
 
 ### External Services
 
-**OpenVoice TTS:**
+**OpenVoice TTS / Ollama / Transcription (model API gateway):**
 
-- Check server is running on configured port (default 8080)
-- Verify OPENVOICE_HOST_* / OPENVOICE_PORT in .env
-- Test with curl/Postman
+- All three services are reached via the HTTPS model API gateway
+- Verify MODEL_API_BASE_URL / MODEL_API_KEY in .env
+- Check `GET /api/services/status` on the app server for live reachability
 
 **LM Studio:**
 
@@ -512,12 +512,12 @@ timeout-minutes: 15 # Increase if needed
 - TTS features will be disabled
 - Chat and other features work normally
 
-2. **Point the app at your OpenVoice V1 server:**
+2. **Point the app at your model API gateway:**
 
 ```bash
 # Set in .env:
-OPENVOICE_HOST_DEVELOPMENT=localhost
-OPENVOICE_PORT=8080
+MODEL_API_BASE_URL=https://204.12.253.35
+MODEL_API_KEY=<your-server-only-key>
 # Default voice reference sample (cloned for every TTS request):
 OPENVOICE_REFERENCE_PATH=public/bambi-reference.wav
 ```

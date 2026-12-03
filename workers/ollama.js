@@ -2,9 +2,14 @@
 const { parentPort } = require('worker_threads');
 const axios = require('axios');
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const ENV = require('../config/env');
+
+// Keep-alive agents for connection reuse against the HTTPS gateway
+const keepAliveHttpAgent = new http.Agent({ keepAlive: true, keepAliveMsecs: 30000 });
+const keepAliveHttpsAgent = new https.Agent({ keepAlive: true, keepAliveMsecs: 30000 });
 
 // Ollama Configuration Class with Graceful Degradation
 class OllamaConfig {
@@ -26,8 +31,8 @@ class OllamaConfig {
             throw new Error(`Ollama not configured for ${ENV.NODE_ENV} environment`);
         }
 
-        this.OLLAMA_HOST = ENV.OLLAMA.HOST;
-        this.OLLAMA_PORT = ENV.OLLAMA.PORT;
+        this.BASE_URL = ENV.OLLAMA.URL;
+        this.AUTH_HEADER = ENV.OLLAMA.AUTH_HEADER;
         this.MODEL = ENV.OLLAMA.MODEL;
         this.MAX_SEARCH_ATTEMPTS = ENV.OLLAMA.MAX_SEARCH_ATTEMPTS;
         this.OLLAMA_MODEL_LOAD_TIMEOUT = ENV.OLLAMA.MODEL_LOAD_TIMEOUT;
@@ -46,8 +51,8 @@ class OllamaConfig {
             configured: this.isConfigured,
             errors: this.errors,
             warnings: this.warnings,
-            host: this.isConfigured ? this.OLLAMA_HOST : 'not-configured',
-            port: this.isConfigured ? this.OLLAMA_PORT : 'not-configured'
+            host: this.isConfigured ? ENV.OLLAMA.HOST : 'not-configured',
+            port: this.isConfigured ? ENV.OLLAMA.PORT : 'not-configured'
         };
     }
 }
@@ -127,13 +132,13 @@ const promptManager = new PromptManager(path.join(__dirname, 'prompts'));
 promptManager.load();
 
 // Module-level config variables
-let OLLAMA_HOST, OLLAMA_PORT, MODEL, MAX_SEARCH_ATTEMPTS;
+let OLLAMA_BASE_URL, OLLAMA_AUTH_HEADER, MODEL, MAX_SEARCH_ATTEMPTS;
 let OLLAMA_MODEL_LOAD_TIMEOUT, OLLAMA_API_CALL_TIMEOUT, OLLAMA_REST_API_TIMEOUT, SESSION_TIMEOUT;
 let MAX_CONTEXT_TOKENS, MAX_COMPLETION_TOKENS;
 
 if (config.isConfigured) {
-    OLLAMA_HOST = config.OLLAMA_HOST;
-    OLLAMA_PORT = config.OLLAMA_PORT;
+    OLLAMA_BASE_URL = config.BASE_URL;
+    OLLAMA_AUTH_HEADER = config.AUTH_HEADER;
     MODEL = config.MODEL;
     MAX_SEARCH_ATTEMPTS = config.MAX_SEARCH_ATTEMPTS;
     OLLAMA_MODEL_LOAD_TIMEOUT = config.OLLAMA_MODEL_LOAD_TIMEOUT;
@@ -149,7 +154,7 @@ let modelSearchAttempts = 0;
 
 if (config.isConfigured) {
     console.log(`🔧 Ollama config: ${process.env.NODE_ENV === 'production' ? 'PRODUCTION' : 'DEVELOPMENT'} mode`);
-    console.log(`🔧 Ollama endpoint: http://${OLLAMA_HOST}:${OLLAMA_PORT}`);
+    console.log(`🔧 Ollama endpoint (model API gateway): ${OLLAMA_BASE_URL}`);
     console.log(`🎯 Target model: ${MODEL}`);
     console.log(`⏱️  Timeouts - API: ${OLLAMA_API_CALL_TIMEOUT}ms, Model Load: ${OLLAMA_MODEL_LOAD_TIMEOUT}ms, REST API: ${OLLAMA_REST_API_TIMEOUT}ms`);
     console.log(`💾 Context Limits - Max Context: ${MAX_CONTEXT_TOKENS}, Max Completion: ${MAX_COMPLETION_TOKENS}`);
@@ -334,13 +339,20 @@ async function autoLoadBestModel() {
 }
 
 // Get available models from Ollama using /api/tags
+// Standard JSON headers plus the gateway's required Authorization header
+function apiHeaders() {
+    const headers = { 'Content-Type': 'application/json' };
+    if (OLLAMA_AUTH_HEADER) headers.Authorization = OLLAMA_AUTH_HEADER;
+    return headers;
+}
+
 async function getAvailableModels() {
     try {
-        const apiUrl = `http://${OLLAMA_HOST}:${OLLAMA_PORT}/api/tags`;
+        const apiUrl = `${OLLAMA_BASE_URL}/api/tags`;
 
         const response = await axios.get(apiUrl, {
             timeout: OLLAMA_REST_API_TIMEOUT,
-            headers: { 'Content-Type': 'application/json' }
+            headers: apiHeaders()
         });
 
         return response.data?.models || [];
@@ -353,11 +365,11 @@ async function getAvailableModels() {
 // Get currently loaded (in-memory/warm) models from Ollama using /api/ps
 async function getLoadedModels() {
     try {
-        const apiUrl = `http://${OLLAMA_HOST}:${OLLAMA_PORT}/api/ps`;
+        const apiUrl = `${OLLAMA_BASE_URL}/api/ps`;
 
         const response = await axios.get(apiUrl, {
             timeout: OLLAMA_REST_API_TIMEOUT,
-            headers: { 'Content-Type': 'application/json' }
+            headers: apiHeaders()
         });
 
         return response.data?.models || [];
@@ -397,27 +409,25 @@ function selectBestModelSize(models) {
     return models.sort((a, b) => (a.size || 0) - (b.size || 0))[0];
 }
 
-// Verify a model is available in Ollama using /api/show
+// Verify a model is available via the gateway's /api/tags listing
+// (/api/show is model administration and is not allowlisted by the gateway)
 async function verifyModel(modelName) {
     try {
-        const apiUrl = `http://${OLLAMA_HOST}:${OLLAMA_PORT}/api/show`;
-
-        const response = await axios.post(apiUrl, { name: modelName }, {
-            timeout: OLLAMA_MODEL_LOAD_TIMEOUT,
-            headers: { 'Content-Type': 'application/json' }
+        const models = await getAvailableModels();
+        const nameLower = modelName.toLowerCase();
+        const found = models.some(m => {
+            const candidate = (m.name || m.model || '').toLowerCase();
+            return candidate === nameLower || candidate.split(':')[0] === nameLower.split(':')[0];
         });
 
-        if (response.status === 200) {
+        if (found) {
             console.log(`✅ Model "${modelName}" is available in Ollama`);
             return true;
         }
+        console.error(`❌ Model "${modelName}" not found in Ollama model listing`);
         return false;
     } catch (error) {
-        if (error.response?.status === 404) {
-            console.error(`❌ Model "${modelName}" not found in Ollama. Pull it with: ollama pull ${modelName}`);
-        } else {
-            console.error(`❌ Failed to verify model "${modelName}":`, error.message);
-        }
+        console.error(`❌ Failed to verify model "${modelName}":`, error.message);
         return false;
     }
 }
@@ -698,7 +708,7 @@ async function handleMessage(userPrompt, socketId, username, userSelectedTrigger
             content: userPrompt
         });
 
-        const apiUrl = `http://${OLLAMA_HOST}:${OLLAMA_PORT}/api/chat`;
+        const apiUrl = `${OLLAMA_BASE_URL}/api/chat`;
 
         let formattedMessages = sessionHistories[socketId]
             .filter(msg => msg && msg.role && msg.content)
@@ -739,11 +749,9 @@ async function handleMessage(userPrompt, socketId, username, userSelectedTrigger
         }, {
             timeout: OLLAMA_API_CALL_TIMEOUT,
             responseType: 'stream',
-            headers: { 'Content-Type': 'application/json' },
-            httpAgent: new http.Agent({
-                keepAlive: true,
-                keepAliveMsecs: 30000,
-            })
+            headers: apiHeaders(),
+            httpAgent: keepAliveHttpAgent,
+            httpsAgent: keepAliveHttpsAgent
         });
 
         let fullContent = '';
@@ -830,6 +838,12 @@ async function handleMessage(userPrompt, socketId, username, userSelectedTrigger
         } else if (error.code === 'ECONNRESET' || error.code === 'EPIPE' || error.code === 'ENOTCONN') {
             console.error('Ollama connection dropped:', error.code);
             sendResponse("Sorry, the connection to the AI was interrupted. Please try again.", socketId, username);
+        } else if (error.response && (error.response.status === 401 || error.response.status === 403)) {
+            console.error(`Model API gateway rejected the request (${error.response.status}) - check MODEL_API_KEY and its permissions`);
+            sendResponse("Sorry, the AI service rejected the request. Please contact the administrator.", socketId, username);
+        } else if (error.response && error.response.status === 429) {
+            console.error('Model API gateway rate/concurrency limit reached (429)');
+            sendResponse("Sorry, the AI is handling too many requests right now. Please wait a moment and try again.", socketId, username);
         } else if (error.response && error.response.status === 404) {
             console.error('Ollama model not found');
             sendResponse("Sorry, the AI model was not found. Please run: ollama pull " + (currentModelId || MODEL), socketId, username);

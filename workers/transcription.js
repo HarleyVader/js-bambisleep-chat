@@ -105,6 +105,11 @@ class TranscriptionWorker {
       const isHttps = this.transcriptionUrl.startsWith("https");
       const agent = isHttps ? httpsAgent : httpAgent;
 
+      const headers = {};
+      if (ENV.TRANSCRIPTION.AUTH_HEADER) {
+        headers.Authorization = ENV.TRANSCRIPTION.AUTH_HEADER;
+      }
+
       const audioBuffer = Buffer.from(audioData, "base64");
       const audioBlob = new Blob([audioBuffer], {
         type: mimeType || "audio/webm",
@@ -118,6 +123,7 @@ class TranscriptionWorker {
 
       const response = await fetch(this.apiUrl, {
         method: "POST",
+        headers,
         body: form,
         signal: controller.signal,
         agent,
@@ -171,7 +177,15 @@ class TranscriptionWorker {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 5000);
 
-      const response = await fetch(this.healthUrl, { signal: controller.signal });
+      const healthHeaders = {};
+      if (ENV.TRANSCRIPTION.AUTH_HEADER) {
+        healthHeaders.Authorization = ENV.TRANSCRIPTION.AUTH_HEADER;
+      }
+
+      const response = await fetch(this.healthUrl, {
+        headers: healthHeaders,
+        signal: controller.signal,
+      });
       clearTimeout(timeoutId);
 
       this.isHealthy = response.ok;

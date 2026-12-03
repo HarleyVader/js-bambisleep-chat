@@ -35,11 +35,18 @@ class EnvironmentValidator {
         { name: "NODE_ENV", default: "development", type: "string" },
       ],
 
+      // Model API gateway (fronts Ollama, OpenVoice and Whisper over HTTPS)
+      modelapi: [
+        {
+          name: "MODEL_API_BASE_URL",
+          default: "https://204.12.253.35",
+          type: "string",
+        },
+        { name: "MODEL_API_KEY", required: false, type: "string" },
+      ],
+
       // Service-specific configurations
       ollama: [
-        { name: "OLLAMA_HOST_PRODUCTION", required: false, type: "host" },
-        { name: "OLLAMA_HOST_DEVELOPMENT", required: false, type: "host" },
-        { name: "OLLAMA_PORT", default: 8080, type: "port" },
         { name: "OLLAMA_MODEL", required: false, type: "string" },
         { name: "OLLAMA_MAX_SEARCH_ATTEMPTS", default: 3, type: "number" },
         { name: "OLLAMA_MODEL_LOAD_TIMEOUT", default: 120000, type: "number" },
@@ -50,9 +57,6 @@ class EnvironmentValidator {
 
       // TTS (OpenVoice) configurations
       openvoice: [
-        { name: "OPENVOICE_HOST_PRODUCTION", required: false, type: "host" },
-        { name: "OPENVOICE_HOST_DEVELOPMENT", required: false, type: "host" },
-        { name: "OPENVOICE_PORT", default: 8080, type: "port" },
         {
           name: "OPENVOICE_REFERENCE_PATH",
           default: "public/bambi-reference.wav",
@@ -78,6 +82,7 @@ class EnvironmentValidator {
 
     // Validate each category
     this.validateCategory("optional", "Basic Configuration");
+    this.validateCategory("modelapi", "Model API Gateway Configuration");
     this.validateCategory("ollama", "Ollama AI Configuration");
     this.validateCategory("openvoice", "OpenVoice TTS Configuration");
     this.validateCategory("application", "Application Configuration");
@@ -177,18 +182,14 @@ class EnvironmentValidator {
   }
 
   validateOllamaConfig() {
-    const isProduction = process.env.NODE_ENV === "production";
-    const hostVar = isProduction
-      ? "OLLAMA_HOST_PRODUCTION"
-      : "OLLAMA_HOST_DEVELOPMENT";
-    const host = process.env[hostVar];
-
-    if (!host) {
+    if (!ENV.MODEL_API.isConfigured) {
       this.warnings.push({
         category: "ollama",
-        variable: hostVar,
-        message: `Ollama host not configured for ${process.env.NODE_ENV} environment`,
-        suggestion: `Set ${hostVar} in .env file to enable AI chat features`,
+        variable: "MODEL_API_KEY",
+        message:
+          "Model API gateway key not configured - AI chat requests will be rejected (401)",
+        suggestion:
+          "Set MODEL_API_KEY in .env (server-only secret) to enable AI chat features",
       });
     }
 
@@ -203,16 +204,14 @@ class EnvironmentValidator {
   }
 
   validateOpenVoiceConfig() {
-    const isProduction = process.env.NODE_ENV === "production";
-    const hostVar = isProduction
-      ? "OPENVOICE_HOST_PRODUCTION"
-      : "OPENVOICE_HOST_DEVELOPMENT";
-    if (!ENV.OPENVOICE.HOST) {
+    if (!ENV.MODEL_API.isConfigured) {
       this.warnings.push({
         category: "openvoice",
-        variable: hostVar,
-        message: `OpenVoice TTS host not configured for ${process.env.NODE_ENV} environment`,
-        suggestion: `Set ${hostVar} in .env file to enable advanced TTS features`,
+        variable: "MODEL_API_KEY",
+        message:
+          "Model API gateway key not configured - TTS requests will be rejected (401)",
+        suggestion:
+          "Set MODEL_API_KEY in .env (server-only secret) to enable advanced TTS features",
       });
     }
 
@@ -284,14 +283,9 @@ class EnvironmentValidator {
   }
 
   isServiceConfigured(service) {
-    const isProduction = process.env.NODE_ENV === "production";
-
     switch (service) {
       case "ollama":
-        const ollamaHost = isProduction
-          ? process.env.OLLAMA_HOST_PRODUCTION
-          : process.env.OLLAMA_HOST_DEVELOPMENT;
-        return !!(ollamaHost && process.env.OLLAMA_PORT);
+        return ENV.OLLAMA.isConfigured;
 
       case "openvoice":
         return ENV.OPENVOICE.isConfigured;
@@ -358,12 +352,6 @@ const configStatus = validateConfiguration();
 
 // Security Middleware - Content Security Policy
 app.use((req, res, next) => {
-  // Dynamically include external service hosts
-  const openVoiceHost = ENV.OPENVOICE.HOST || "localhost";
-  const openVoicePort = ENV.OPENVOICE.PORT || 8080;
-  const ollamaHost = ENV.OLLAMA.HOST || "localhost";
-  const ollamaPort = ENV.OLLAMA.PORT || 8080;
-
   // Content Security Policy for enhanced security (environment-aware)
   const isDevelopment = process.env.NODE_ENV !== "production";
 
@@ -389,14 +377,14 @@ app.use((req, res, next) => {
     );
   }
 
-  // Connect sources - single directive with all sources
+  // Connect sources - single directive with all sources.
+  // The model API gateway is intentionally NOT listed: browsers must talk to
+  // this backend only, never to the authenticated gateway directly.
   const connectSources = [
     "'self'",
     "ws:",
     "wss:",
     "https://cdn.socket.io",
-    `http://${openVoiceHost}:${openVoicePort}`,
-    `http://${ollamaHost}:${ollamaPort}`,
   ];
 
   if (isDevelopment) {
@@ -1531,28 +1519,31 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// Live reachability probe for Ollama and OpenVoice TTS
+// Live reachability probe for Ollama and OpenVoice TTS (via the model API gateway)
 app.get("/api/services/status", async (req, res) => {
-  function probe(hostname, port, path, timeoutMs) {
-    return new Promise((resolve) => {
-      const start = Date.now();
-      const options = { hostname, port, path, method: "GET" };
-      const r = http.request(options, (response) => {
-        response.resume(); // drain
-        resolve({ reachable: true, status: response.statusCode, latencyMs: Date.now() - start });
-      });
-      r.setTimeout(timeoutMs, () => { r.destroy(); });
-      r.on("error", (e) => resolve({ reachable: false, error: e.message, latencyMs: Date.now() - start }));
-      r.end();
-    });
+  async function probe(url, timeoutMs) {
+    const start = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers = {};
+      if (ENV.MODEL_API.AUTH_HEADER) headers.Authorization = ENV.MODEL_API.AUTH_HEADER;
+      const response = await fetch(url, { headers, signal: controller.signal });
+      await response.arrayBuffer().catch(() => {}); // drain
+      return { reachable: true, status: response.status, latencyMs: Date.now() - start };
+    } catch (e) {
+      return { reachable: false, error: e.message, latencyMs: Date.now() - start };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   const [ollama, openvoice] = await Promise.all([
     ENV.OLLAMA.isConfigured
-      ? probe(ENV.OLLAMA.HOST, ENV.OLLAMA.PORT, "/api/tags", 5000)
+      ? probe(`${ENV.OLLAMA.URL}/api/tags`, 5000)
       : Promise.resolve({ reachable: false, error: "not configured" }),
     ENV.OPENVOICE.isConfigured
-      ? probe(ENV.OPENVOICE.HOST, ENV.OPENVOICE.PORT, ENV.OPENVOICE.HEALTH_PATH, 5000)
+      ? probe(`${ENV.OPENVOICE.URL}${ENV.OPENVOICE.HEALTH_PATH}`, 5000)
       : Promise.resolve({ reachable: false, error: "not configured" }),
   ]);
 

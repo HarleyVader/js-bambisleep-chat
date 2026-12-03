@@ -134,13 +134,9 @@ class EnvironmentTester {
         ];
 
         const optionalEnvVars = [
-            'OPENVOICE_HOST_DEVELOPMENT',
-            'OPENVOICE_HOST_PRODUCTION',
-            'OPENVOICE_PORT',
+            'MODEL_API_BASE_URL',
+            'MODEL_API_KEY',
             'OPENVOICE_REFERENCE_PATH',
-            'OLLAMA_HOST_DEVELOPMENT',
-            'OLLAMA_HOST_PRODUCTION',
-            'OLLAMA_PORT',
             'OLLAMA_MODEL'
         ];
 
@@ -182,8 +178,8 @@ class EnvironmentTester {
 
         const ports = [
             { port: 5173, name: 'Vite Dev Server' },
-            { port: 6969, name: 'Backend Server' },
-            { port: 8080, name: 'OpenVoice V1 TTS / Transcription / Ollama (default, consolidated)' }
+            { port: 6969, name: 'Backend Server' }
+            // AI/TTS/transcription are remote via the HTTPS model API gateway (no local port)
         ];
 
         const net = require('net');

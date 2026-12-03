@@ -44,14 +44,56 @@ const SERVER = {
 };
 
 /**
+ * Model API Gateway Configuration
+ * Single authenticated HTTPS gateway fronting Ollama (chat), OpenVoice
+ * (TTS/voice cloning) and Whisper (transcription).
+ * The API key is server-only: never expose it to the browser, logs, or git.
+ */
+const MODEL_API = {
+  BASE_URL: (process.env.MODEL_API_BASE_URL || "https://204.12.253.35").replace(
+    /\/+$/,
+    "",
+  ),
+  KEY: process.env.MODEL_API_KEY || "",
+
+  // Value for the Authorization header on gateway requests (null when unset)
+  get AUTH_HEADER() {
+    return this.KEY ? `Bearer ${this.KEY}` : null;
+  },
+
+  get HOST() {
+    try {
+      return new URL(this.BASE_URL).hostname;
+    } catch {
+      return null;
+    }
+  },
+
+  get PORT() {
+    try {
+      const url = new URL(this.BASE_URL);
+      return parseInt(url.port) || (url.protocol === "https:" ? 443 : 80);
+    } catch {
+      return null;
+    }
+  },
+
+  get isConfigured() {
+    return !!(this.BASE_URL && this.KEY);
+  },
+};
+
+/**
  * Ollama AI Configuration
- * Automatically selects host based on environment
+ * Chat service reached through the authenticated model API gateway
  */
 const OLLAMA = {
-  HOST: isProduction
-    ? process.env.OLLAMA_HOST_PRODUCTION
-    : process.env.OLLAMA_HOST_DEVELOPMENT,
-  PORT: parseInt(process.env.OLLAMA_PORT) || 8080,
+  get HOST() {
+    return MODEL_API.HOST;
+  },
+  get PORT() {
+    return MODEL_API.PORT;
+  },
 
   // Model Configuration
   MODEL: process.env.OLLAMA_MODEL || "qwen3.6-35b-a3b",
@@ -69,28 +111,34 @@ const OLLAMA = {
 
   // Derived values
   get URL() {
-    return this.HOST ? `http://${this.HOST}:${this.PORT}` : null;
+    return MODEL_API.BASE_URL;
+  },
+
+  get AUTH_HEADER() {
+    return MODEL_API.AUTH_HEADER;
   },
 
   get isConfigured() {
-    return !!(this.HOST && this.PORT);
+    return MODEL_API.isConfigured;
   },
 };
 
 /**
  * OpenVoice V1 TTS Configuration
- * Automatically selects host based on environment. Every TTS request is
- * voice-cloned from REFERENCE_PATH (the default "bambi" voice).
+ * Voice service reached through the authenticated model API gateway. Every
+ * TTS request is voice-cloned from REFERENCE_PATH (the default "bambi" voice).
  */
 const OPENVOICE = {
-  // Host falls back to the legacy KOKORO_HOST_* values: OpenVoice runs on the same machine
-  HOST: isProduction
-    ? process.env.OPENVOICE_HOST_PRODUCTION || process.env.KOKORO_HOST_PRODUCTION
-    : process.env.OPENVOICE_HOST_DEVELOPMENT ||
-      process.env.KOKORO_HOST_DEVELOPMENT,
-  PORT: parseInt(process.env.OPENVOICE_PORT) || 8080,
+  get HOST() {
+    return MODEL_API.HOST;
+  },
+  get PORT() {
+    return MODEL_API.PORT;
+  },
 
-  API_KEY: process.env.OPENVOICE_API_KEY || "",
+  get API_KEY() {
+    return MODEL_API.KEY;
+  },
   HEALTH_PATH: process.env.OPENVOICE_HEALTH_PATH || "/health/voice",
   TIMEOUT: parseInt(process.env.TTS_TIMEOUT) || 300000,
 
@@ -104,50 +152,60 @@ const OPENVOICE = {
 
   // Derived values
   get URL() {
-    return this.HOST ? `http://${this.HOST}:${this.PORT}` : null;
+    return MODEL_API.BASE_URL;
   },
 
   get API_URL() {
-    return this.URL ? `${this.URL}/v1/audio/speech` : null;
+    return `${MODEL_API.BASE_URL}/v1/audio/speech`;
   },
 
   // Voice cloning endpoint: multipart `text` + `reference` (+ `speed`)
   get CLONE_URL() {
-    return this.URL ? `${this.URL}/v1/audio/clone` : null;
+    return `${MODEL_API.BASE_URL}/v1/audio/clone`;
+  },
+
+  get AUTH_HEADER() {
+    return MODEL_API.AUTH_HEADER;
   },
 
   get isConfigured() {
-    return !!(this.HOST && this.PORT);
+    return MODEL_API.isConfigured;
   },
 };
 
 /**
  * Transcription (Speech-to-Text) Configuration
- * Separate external service from OpenVoice TTS - automatically selects host based on environment
+ * Whisper service reached through the authenticated model API gateway
  */
 const TRANSCRIPTION = {
-  HOST: isProduction
-    ? process.env.TRANSCRIPTION_HOST_PRODUCTION
-    : process.env.TRANSCRIPTION_HOST_DEVELOPMENT,
-  PORT: parseInt(process.env.TRANSCRIPTION_PORT) || 8080,
+  get HOST() {
+    return MODEL_API.HOST;
+  },
+  get PORT() {
+    return MODEL_API.PORT;
+  },
   TIMEOUT: parseInt(process.env.TRANSCRIPTION_TIMEOUT) || 60000,
 
   // Derived values
   get URL() {
-    return this.HOST ? `http://${this.HOST}:${this.PORT}` : null;
+    return MODEL_API.BASE_URL;
   },
 
   get API_URL() {
-    return this.URL ? `${this.URL}/v1/audio/transcriptions` : null;
+    return `${MODEL_API.BASE_URL}/v1/audio/transcriptions`;
   },
 
   // Live health-check endpoint for the transcription service
   get HEALTH_URL() {
-    return this.URL ? `${this.URL}/health/transcription` : null;
+    return `${MODEL_API.BASE_URL}/health/transcription`;
+  },
+
+  get AUTH_HEADER() {
+    return MODEL_API.AUTH_HEADER;
   },
 
   get isConfigured() {
-    return !!(this.HOST && this.PORT);
+    return MODEL_API.isConfigured;
   },
 };
 
@@ -308,32 +366,26 @@ const EXTERNAL = {
  * Checks if required services are properly configured
  */
 const validation = {
-  validateOllama() {
+  validateModelApi() {
     const missing = [];
-    if (!OLLAMA.HOST)
-      missing.push("OLLAMA_HOST_" + (isProduction ? "PRODUCTION" : "DEVELOPMENT"));
-    if (!OLLAMA.PORT) missing.push("OLLAMA_PORT");
+    if (!MODEL_API.BASE_URL) missing.push("MODEL_API_BASE_URL");
+    if (!MODEL_API.KEY) missing.push("MODEL_API_KEY");
 
     return {
       valid: missing.length === 0,
       missing,
-      configured: OLLAMA.isConfigured,
+      configured: MODEL_API.isConfigured,
     };
   },
 
-  validateOpenVoice() {
-    const missing = [];
-    if (!OPENVOICE.HOST)
-      missing.push(
-        "OPENVOICE_HOST_" + (isProduction ? "PRODUCTION" : "DEVELOPMENT"),
-      );
-    if (!OPENVOICE.PORT) missing.push("OPENVOICE_PORT");
+  validateOllama() {
+    const result = this.validateModelApi();
+    return { ...result, configured: OLLAMA.isConfigured };
+  },
 
-    return {
-      valid: missing.length === 0,
-      missing,
-      configured: OPENVOICE.isConfigured,
-    };
+  validateOpenVoice() {
+    const result = this.validateModelApi();
+    return { ...result, configured: OPENVOICE.isConfigured };
   },
 
   validatePatreon() {
@@ -350,22 +402,13 @@ const validation = {
   },
 
   validateTranscription() {
-    const missing = [];
-    if (!TRANSCRIPTION.HOST)
-      missing.push(
-        "TRANSCRIPTION_HOST_" + (isProduction ? "PRODUCTION" : "DEVELOPMENT"),
-      );
-    if (!TRANSCRIPTION.PORT) missing.push("TRANSCRIPTION_PORT");
-
-    return {
-      valid: missing.length === 0,
-      missing,
-      configured: TRANSCRIPTION.isConfigured,
-    };
+    const result = this.validateModelApi();
+    return { ...result, configured: TRANSCRIPTION.isConfigured };
   },
 
   validateAll() {
     return {
+      modelApi: this.validateModelApi(),
       ollama: this.validateOllama(),
       openvoice: this.validateOpenVoice(),
       patreon: this.validatePatreon(),
@@ -390,6 +433,11 @@ function getSummary() {
       vitePort: SERVER.VITE_PORT,
     },
     services: {
+      modelApi: {
+        configured: MODEL_API.isConfigured,
+        baseUrl: MODEL_API.BASE_URL,
+        hasKey: !!MODEL_API.KEY,
+      },
       ollama: {
         configured: OLLAMA.isConfigured,
         url: OLLAMA.URL || "not-configured",
@@ -425,6 +473,9 @@ function printSummary() {
   console.log(`⚡ Vite Port: ${SERVER.VITE_PORT}`);
   console.log("\n🤖 Services:");
   console.log(
+    `   Model API Gateway: ${MODEL_API.BASE_URL} (key ${MODEL_API.KEY ? "✅ set" : "❌ missing"})`,
+  );
+  console.log(
     `   Ollama: ${OLLAMA.isConfigured ? "✅ " + OLLAMA.URL : "❌ Not Configured"}`,
   );
   console.log(
@@ -450,6 +501,7 @@ function printSummary() {
 module.exports = {
   // Main config objects
   SERVER,
+  MODEL_API,
   OLLAMA,
   OPENVOICE,
   TRANSCRIPTION,

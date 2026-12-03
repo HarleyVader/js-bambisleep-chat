@@ -23,13 +23,19 @@ const vitePort = ENV.SERVER.VITE_PORT;     // 5173
 const isProduction = ENV.isProduction;     // true/false
 const isDevelopment = ENV.isDevelopment;   // true/false
 
-// LM Studio AI
-const lmsUrl = ENV.LMS.URL;                // http://localhost:7777
-const lmsConfigured = ENV.LMS.isConfigured; // true/false
-const maxTokens = ENV.LMS.MAX_CONTEXT_TOKENS; // 6144
+// Model API gateway (fronts Ollama, OpenVoice and Whisper over HTTPS)
+const apiBaseUrl = ENV.MODEL_API.BASE_URL;   // https://204.12.253.35
+const apiKeySet = !!ENV.MODEL_API.KEY;       // server-only secret from MODEL_API_KEY
+const authHeader = ENV.MODEL_API.AUTH_HEADER; // "Bearer <key>" or null
+const gatewayReady = ENV.MODEL_API.isConfigured; // true/false
 
-// OpenVoice V1 TTS
-const openVoiceUrl = ENV.OPENVOICE.URL;          // http://204.12.253.35:8080
+// Ollama AI (chat, via the gateway)
+const ollamaUrl = ENV.OLLAMA.URL;            // https://204.12.253.35
+const ollamaConfigured = ENV.OLLAMA.isConfigured; // true/false
+const maxTokens = ENV.OLLAMA.MAX_CONTEXT_TOKENS;  // 6144
+
+// OpenVoice V1 TTS (via the gateway)
+const openVoiceUrl = ENV.OPENVOICE.URL;          // https://204.12.253.35
 const openVoiceClone = ENV.OPENVOICE.CLONE_URL;  // /v1/audio/clone endpoint
 const openVoiceConfigured = ENV.OPENVOICE.isConfigured; // true/false
 const defaultVoice = ENV.OPENVOICE.DEFAULT_VOICE; // "bambi"
@@ -54,32 +60,45 @@ const logLevel = ENV.DEBUG.LOG_LEVEL;      // 'info'
 - `isDevelopment` - Boolean flag for development mode
 - `isTest` - Boolean flag for test mode
 
-### LMS (LM Studio)
-- `HOST` - Auto-selects based on NODE_ENV
-- `PORT` - LM Studio port (default: 7777)
-- `URL` - Full URL (computed)
-- `isConfigured` - Boolean indicating if properly configured
-- `TARGET_MODEL_NAME` - Model to load
+### MODEL_API (Gateway)
+- `BASE_URL` - Gateway base URL (`MODEL_API_BASE_URL`, default: `https://204.12.253.35`)
+- `KEY` - Server-only API key (`MODEL_API_KEY`); never expose to the browser or commit to git
+- `AUTH_HEADER` - Computed `Authorization` header value (null when no key is set)
+- `HOST` / `PORT` - Parsed from `BASE_URL` (computed)
+- `isConfigured` - True when both `BASE_URL` and `KEY` are set
+
+### OLLAMA (AI Chat, via the gateway)
+- `URL` - Gateway base URL (computed, same as `MODEL_API.BASE_URL`)
+- `AUTH_HEADER` - Delegates to `MODEL_API.AUTH_HEADER`
+- `isConfigured` - Delegates to `MODEL_API.isConfigured`
+- `MODEL` - Model to use (`OLLAMA_MODEL`)
 - `MAX_SEARCH_ATTEMPTS` - Model search attempts (default: 3)
-- `MODEL_LOAD_TIMEOUT` - Timeout in ms (default: 30000)
-- `API_CALL_TIMEOUT` - Timeout in ms (default: 120000)
-- `REST_API_TIMEOUT` - Timeout in ms (default: 5000)
-- `SESSION_TIMEOUT_MINUTES` - Session timeout (default: 15)
+- `MODEL_LOAD_TIMEOUT` - Timeout in ms (default: 120000)
+- `API_CALL_TIMEOUT` - Timeout in ms (default: 600000)
+- `REST_API_TIMEOUT` - Timeout in ms (default: 15000)
+- `SESSION_TIMEOUT_MINUTES` - Session timeout (default: 30)
 - `MAX_CONTEXT_TOKENS` - Context window size (default: 6144)
 - `MAX_COMPLETION_TOKENS` - Max completion tokens (default: 2048)
 
-### OPENVOICE (TTS)
-- `HOST` - Auto-selects based on NODE_ENV (`OPENVOICE_HOST_PRODUCTION` / `OPENVOICE_HOST_DEVELOPMENT`)
-- `PORT` - OpenVoice V1 server port (default: 8080)
-- `URL` - Full URL (computed)
+### OPENVOICE (TTS, via the gateway)
+- `URL` - Gateway base URL (computed)
 - `API_URL` - `/v1/audio/speech` endpoint URL (computed)
 - `CLONE_URL` - `/v1/audio/clone` endpoint URL (computed); every TTS request is sent here
-- `isConfigured` - Boolean indicating if properly configured
-- `API_KEY` - Optional API key (`OPENVOICE_API_KEY`), sent as a Bearer token
+- `AUTH_HEADER` - Delegates to `MODEL_API.AUTH_HEADER`
+- `isConfigured` - Delegates to `MODEL_API.isConfigured`
+- `API_KEY` - Delegates to `MODEL_API.KEY`
 - `HEALTH_PATH` - Health probe path used by `/api/services/status` (default: '/health/voice')
 - `DEFAULT_VOICE` - Name of the single default voice: 'bambi'
 - `REFERENCE_PATH` - Reference sample cloned for the default voice (`OPENVOICE_REFERENCE_PATH`, default: `public/bambi-reference.wav`)
 - `TIMEOUT` - Request timeout in ms (default: 300000)
+
+### TRANSCRIPTION (Speech-to-Text, via the gateway)
+- `URL` - Gateway base URL (computed)
+- `API_URL` - `/v1/audio/transcriptions` endpoint URL (computed)
+- `HEALTH_URL` - `/health/transcription` endpoint URL (computed)
+- `AUTH_HEADER` - Delegates to `MODEL_API.AUTH_HEADER`
+- `isConfigured` - Delegates to `MODEL_API.isConfigured`
+- `TIMEOUT` - Request timeout in ms (default: 60000)
 
 ### CHAT
 - `MAX_MESSAGE_LENGTH` - Maximum message length (default: 500)
@@ -105,9 +124,9 @@ The module includes built-in validation:
 
 ```javascript
 // Validate individual services
-const lmsValidation = ENV.validation.validateLMS();
-console.log(lmsValidation.configured); // true/false
-console.log(lmsValidation.missing);    // Array of missing vars
+const gatewayValidation = ENV.validation.validateModelApi();
+console.log(gatewayValidation.configured); // true/false
+console.log(gatewayValidation.missing);    // e.g. ['MODEL_API_KEY']
 
 const openVoiceValidation = ENV.validation.validateOpenVoice();
 console.log(openVoiceValidation.configured); // true/false
@@ -133,11 +152,10 @@ ENV.printSummary();
 
 ## Environment Selection
 
-The module automatically selects the correct host based on `NODE_ENV`:
-
-- **Production**: Uses `*_HOST_PRODUCTION` variables
-- **Development**: Uses `*_HOST_DEVELOPMENT` variables
-- **Test**: Uses `*_HOST_DEVELOPMENT` variables
+AI chat, TTS and transcription all go through the single model API gateway
+configured by `MODEL_API_BASE_URL` + `MODEL_API_KEY`, in every environment.
+The legacy per-service `*_HOST_PRODUCTION` / `*_HOST_DEVELOPMENT` / `*_PORT`
+variables are no longer used.
 
 ## Migration Guide
 

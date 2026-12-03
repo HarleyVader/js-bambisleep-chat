@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **BREAKING**: AI chat, TTS and transcription now use the authenticated model API gateway (`https://204.12.253.35`)
+  - All three services are reached over HTTPS :443 with `Authorization` Bearer-key auth; the old plain-HTTP consolidated port 8080 is retired
+  - New `ENV.MODEL_API` section in `config/env.js` (`MODEL_API_BASE_URL`, server-only secret `MODEL_API_KEY`); `ENV.OLLAMA`/`ENV.OPENVOICE`/`ENV.TRANSCRIPTION` URLs now derive from it
+  - Removed env vars: `OLLAMA_HOST_*`, `OLLAMA_PORT`, `OPENVOICE_HOST_*`, `OPENVOICE_PORT`, `OPENVOICE_API_KEY`, `TRANSCRIPTION_HOST_*`, `TRANSCRIPTION_PORT`, `KOKORO_HOST_*`
+  - `workers/ollama.js` sends Bearer auth on all calls and verifies models via `/api/tags` (`/api/show` is not allowlisted by the gateway)
+  - `workers/openvoice.js` and `workers/transcription.js` send Bearer auth on synthesis/transcription/health requests
+  - `/api/services/status` probes the gateway over HTTPS with auth; CSP no longer lists backend service hosts (browsers must never call the gateway directly)
 - **BREAKING**: TTS backend replaced: Kokoro → OpenVoice V1 (port 8080)
   - New `workers/openvoice.js` (replaces `workers/kokoro.js`); `ENV.KOKORO` → `ENV.OPENVOICE` in `config/env.js`
   - Every TTS request is voice-cloned from `public/bambi-reference.wav` (`OPENVOICE_REFERENCE_PATH`) via `POST /v1/audio/clone`
