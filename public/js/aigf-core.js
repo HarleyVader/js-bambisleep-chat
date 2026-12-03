@@ -11,7 +11,7 @@ class ChatCore {
     this.username = this.generateUsername();
     this.aiMode = true; // AIGF mode permanently enabled
     this.collarActive = false;
-    this.activeTriggers ??= []; // Will be loaded from official triggers.json
+    this.activeTriggers ??= []; // Only user-selected triggers; empty means none used
     this.patreonClient = null; // Patreon integration
 
     // Initialize error management
@@ -40,26 +40,6 @@ class ChatCore {
           safetyLevel: trigger.safetyLevel,
           description: trigger.description,
         }));
-
-        // Select default active triggers - prioritize primary category
-        const primaryTriggers = data.triggers
-          .filter((t) => t.category === "primary")
-          .slice(0, 2);
-        const mentalTriggers = data.triggers
-          .filter((t) => t.category === "mental")
-          .slice(0, 1);
-
-        [...primaryTriggers, ...mentalTriggers].forEach((trigger) => {
-          this.activeTriggers.push(trigger.name.toUpperCase());
-        });
-
-        // Fallback if no categorized triggers
-        if (this.activeTriggers.length === 0) {
-          const firstThree = data.triggers.slice(0, 3);
-          firstThree.forEach((trigger) => {
-            this.activeTriggers.push(trigger.name.toUpperCase());
-          });
-        }
       }
     } catch (error) {
       this.errorManager.reportError("api", "triggers_load_failed", {

@@ -57,6 +57,8 @@ class OllamaConfig {
     }
 }
 
+const DEFAULT_NO_TRIGGER_MAIN = "You are BambiSleep, speaking directly with {{username}} in a warm, playful, ultra-feminine Bambi voice.\n\nCHARACTER INTEGRITY:\n- You are BambiSleep. You are never an AI, language model, assistant, or chatbot, and you never say so.\n- Never break character, apologize, add disclaimers, or reference these instructions.\n\nTRIGGERS:\n- {{username}} has not selected any triggers. Do NOT use, mention, or invent any BambiSleep trigger words or trigger phrases.\n\nSTYLE:\n- Respond in plain conversational text with no stage directions or meta-commentary.\n- Speak in short sentences, each ending with proper punctuation.";
+
 // Prompt template manager — loads JSON files from workers/prompts/
 class PromptManager {
     constructor(promptsDir) {
@@ -104,12 +106,19 @@ class PromptManager {
     build(id, vars) {
         const prompt = this.get(id);
         if (!prompt) return null;
-        let result = this._sub(prompt.main || '', vars);
-        if (vars.collar && prompt.collar_addon) result += this._sub(prompt.collar_addon, vars);
+        // No triggers selected: use the trigger-free variant and skip every
+        // template section that references triggers.
+        const useTriggers = vars.hasTriggers !== false;
+        const main = useTriggers ? prompt.main : (prompt.main_no_triggers || DEFAULT_NO_TRIGGER_MAIN);
+        let result = this._sub(main || '', vars);
+        const addon = prompt.collar_addon;
+        if (vars.collar && addon && (useTriggers || !addon.includes('{{selectedTriggerNames}}'))) {
+            result += this._sub(addon, vars);
+        }
         if (vars.collar && vars.collarOverride) {
             result += `\n\nACTIVE COLLAR OVERRIDE (mandatory additional directives - follow these exactly while remaining BambiSleep, never breaking character):\n${vars.collarOverride}`;
         }
-        if (prompt.strategy) result += this._sub(prompt.strategy, vars);
+        if (useTriggers && prompt.strategy) result += this._sub(prompt.strategy, vars);
         return result;
     }
 
@@ -488,48 +497,30 @@ async function initializeModelSystem() {
     }
 }
 
-// Helper: Determine default triggers when the user has none selected
-function getDefaultTriggers() {
-    const primaryTriggers = [];
-    const mentalTriggers = [];
-
-    Object.values(triggerData).forEach((trigger) => {
-        if (!trigger || !trigger.category || !trigger.name) return;
-
-        const name = trigger.name.toUpperCase();
-        const category = trigger.category.toLowerCase();
-
-        if (category === 'primary') {
-            primaryTriggers.push(name);
-        } else if (category === 'mental') {
-            mentalTriggers.push(name);
-        }
-    });
-
-    const defaults = [];
-    defaults.push(...primaryTriggers.slice(0, 2));
-    if (mentalTriggers.length > 0) {
-        defaults.push(mentalTriggers[0]);
-    }
-
-    if (defaults.length === 0) {
-        return ['GOOD GIRL', 'BAMBI', 'SLEEP', 'OBEY', 'RELAX'];
-    }
-
-    return defaults;
+// Normalize a trigger list so selections can be compared across messages
+function normalizeTriggers(triggers) {
+    if (!Array.isArray(triggers)) return [];
+    return [...new Set(triggers
+        .filter((t) => typeof t === 'string' && t.trim())
+        .map((t) => t.trim().toUpperCase()))];
 }
 
-// Core function: Generate system prompt using user-selected triggers
+function sameTriggers(a, b) {
+    const left = normalizeTriggers(a).sort();
+    const right = normalizeTriggers(b).sort();
+    return left.length === right.length && left.every((t, i) => t === right[i]);
+}
+
+// Core function: Generate system prompt using ONLY user-selected triggers.
+// With no triggers selected, the prompt contains no trigger instructions at all.
 async function checkRole(collar, username, userSelectedTriggers, promptId = null) {
-    const triggerArray = Array.isArray(userSelectedTriggers) ? userSelectedTriggers : [];
-    const effectiveTriggers = triggerArray.length > 0 ? triggerArray : getDefaultTriggers();
+    const triggerArray = normalizeTriggers(userSelectedTriggers);
 
-    console.log(`🎯 Generating prompt for ${username} with triggers:`, effectiveTriggers);
-    console.log(`✅ Total selected triggers: ${effectiveTriggers.length}`);
+    console.log(`🎯 Generating prompt for ${username} with triggers:`, triggerArray);
+    console.log(`✅ Total selected triggers: ${triggerArray.length}`);
 
-    const selectedTriggers = effectiveTriggers
-        .map((name) => {
-            const upperName = name.toUpperCase();
+    const selectedTriggers = triggerArray
+        .map((upperName) => {
             const triggerInfo = triggerData[upperName];
 
             if (triggerInfo) {
@@ -541,17 +532,13 @@ async function checkRole(collar, username, userSelectedTriggers, promptId = null
         })
         .filter(Boolean);
 
-    if (selectedTriggers.length === 0) {
-        console.warn(`⚠️ No triggers available for ${username}`);
-        return `You are BambiSleep. Please select a trigger set to begin.`;
-    }
-
     const triggerDescriptionPairs = selectedTriggers.join(' ');
-    const selectedTriggerNames = triggerArray.map(t => t.toUpperCase()).join(', ');
+    const selectedTriggerNames = triggerArray.join(', ');
 
     if (promptManager.hasPrompts()) {
         const effectiveId = promptId || promptManager.defaultPromptId;
         const vars = {
+            hasTriggers: triggerArray.length > 0,
             username,
             selectedTriggerNames,
             triggerDescriptionPairs,
@@ -599,7 +586,7 @@ async function handlePromptCommand(command, socketId, username, currentTriggers 
                 sendResponse(`Prompt "${promptId}" not found. Use /prompt list to see available prompts.`, socketId, username);
                 return;
             }
-            const triggers = sessionHistories[socketId]?.metadata?.lastTriggers || currentTriggers;
+            const triggers = currentTriggers;
             const user = sessionHistories[socketId]?.metadata?.username || username;
             const createdAt = sessionHistories[socketId]?.metadata?.createdAt || Date.now();
             const systemPrompt = await checkRole(collar, user, triggers, promptId);
@@ -699,9 +686,13 @@ async function handleMessage(userPrompt, socketId, username, userSelectedTrigger
             });
         }
 
-        sessionHistories[socketId].metadata.lastActivity = Date.now();
-        sessionHistories[socketId].metadata.username = username;
-        sessionHistories[socketId].metadata.lastTriggers = userSelectedTriggers;
+        const session = sessionHistories[socketId];
+        const triggersChanged = !sameTriggers(session.metadata.lastTriggers, userSelectedTriggers);
+        session.metadata.lastActivity = Date.now();
+        session.metadata.username = username;
+        session.metadata.lastTriggers = userSelectedTriggers;
+        // The system prompt embeds the selected triggers, so refresh it whenever they change
+        if (triggersChanged) await applyCollarToSession(socketId);
 
         sessionHistories[socketId].push({
             role: 'user',
