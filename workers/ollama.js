@@ -394,6 +394,7 @@ function findLoadedModelMatch(loadedModels) {
 
     return loadedModels.find(m => {
         const nameLower = (m.name || m.model || '').toLowerCase();
+        if (targetLower.includes(':')) return nameLower === targetLower;
         const baseName = nameLower.split(':')[0];
         return baseName === targetLower.split(':')[0] || nameLower === targetLower;
     });
@@ -405,6 +406,8 @@ function findTargetModelVariants(models) {
 
     return models.filter(model => {
         const nameLower = (model.name || '').toLowerCase();
+        // An explicit tag (e.g. defiant-fable:dark-roast) must match exactly
+        if (targetLower.includes(':')) return nameLower === targetLower;
         // Strip optional :tag suffix for comparison
         const baseName = nameLower.split(':')[0];
         const targetBase = targetLower.split(':')[0];
@@ -730,11 +733,15 @@ async function handleMessage(userPrompt, socketId, username, userSelectedTrigger
             model: currentModelId,
             messages: formattedMessages,
             stream: true,
-            think: false, // the configured model (e.g. qwen3.6-35b-a3b-heretic-apex-i-compact) returns a hard 400 "does not support thinking" if this is true
+            think: false, // direct answers; defiant-fable:dark-roast uses an empty thinking block when disabled
+            keep_alive: -1,
             options: {
-                temperature: 0.65,
-                top_p: 0.85,
-                repeat_penalty: 1.1,
+                temperature: 0.7,
+                top_p: 0.8,
+                top_k: 20,
+                min_p: 0.0,
+                presence_penalty: 1.5,
+                repeat_penalty: 1.0,
                 num_predict: MAX_COMPLETION_TOKENS,
             }
         }, {

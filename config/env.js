@@ -96,7 +96,7 @@ const OLLAMA = {
   },
 
   // Model Configuration
-  MODEL: process.env.OLLAMA_MODEL || "qwen3.6-35b-a3b",
+  MODEL: process.env.OLLAMA_MODEL || "defiant-fable:dark-roast",
   MAX_SEARCH_ATTEMPTS: parseInt(process.env.OLLAMA_MAX_SEARCH_ATTEMPTS) || 3,
 
   // Timeouts (milliseconds)
